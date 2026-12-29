@@ -208,6 +208,7 @@ function Auth_listUsers() {
 function Auth_resetSetupCode(ctx, p) {
   return withLock_(function () {
     var user = findBy_('Users', 'UserID', p.userId); if (!user) throw err_('NOT_FOUND', 'No such user.');
+    if (user.UserID === ctx.user.UserID) throw err_('SELF_ACTION', 'Use the Account page to change your own password.');
     var code = genSetupCode_();
     update_('Users', user._row, { AuthHash: '', Salt: '', SetupCodeHash: hmacB64_(code),
       SetupCodeExpires: new Date(Date.now() + 86400000).toISOString(), FailedAttempts: 0, LockedUntil: '' });
@@ -224,6 +225,7 @@ function Auth_setUserActive(ctx, p) {
     if (!active) {
       var admins = readAll_('Users').filter(function (x) { return x.Role === 'ADMIN' && isTrue_(x.IsActive) && x.UserID !== user.UserID; });
       if (user.Role === 'ADMIN' && admins.length === 0) throw err_('LAST_ADMIN', 'Cannot deactivate the last active Admin.');
+      if (user.UserID === ctx.user.UserID) throw err_('SELF_ACTION', 'You cannot disable your own account.');
     }
     update_('Users', user._row, { IsActive: active });
     if (!active) revokeUserSessions_(user.UserID, null);
@@ -245,6 +247,7 @@ function Settings_get() {
 function checkSetting_(k, v) {
   if (BOOL_SETTINGS.indexOf(k) >= 0 && typeof v !== 'boolean') throw err_('BAD_INPUT', k + ' must be true or false.');
   if (NUM_SETTINGS.indexOf(k) >= 0 && !(typeof v === 'number' && v >= 0 && v <= 3650 && v % 1 === 0)) throw err_('BAD_INPUT', k + ' must be a whole number from 0 to 3650.');
+  if (/^DefaultCreditDays/.test(k) && v > 365) throw err_('BAD_INPUT', 'Credit days: 0 to 365.');   // same limit as customers and vendors
   if (k === 'StaffMaxDiscountPct' && v > 100) throw err_('BAD_INPUT', 'Staff discount limit: 0 to 100 percent.');
   if (k === 'AgingBuckets') {
     var a = String(v).split(',').map(Number);
@@ -256,11 +259,13 @@ function checkSetting_(k, v) {
 }
 function Settings_update(ctx, p) {
   return withLock_(function () {
-    var changed = [];
-    Object.keys(p.values || {}).forEach(function (k) {
+    var changed = [], keys = Object.keys(p.values || {});
+    keys.forEach(function (k) {                                  // check everything first: all or nothing
       if (EDITABLE_SETTINGS.indexOf(k) < 0) throw err_('BAD_INPUT', 'Setting cannot be changed: ' + k);
-      var row = findRow_('Settings', 'Key', k);
       checkSetting_(k, p.values[k]);
+    });
+    keys.forEach(function (k) {
+      var row = findRow_('Settings', 'Key', k);
       if (row) update_('Settings', row, { Value: p.values[k] }); else append_('Settings', { Key: k, Value: p.values[k] });   // a setting added after first setup is created on first save
       changed.push(k);
     });
