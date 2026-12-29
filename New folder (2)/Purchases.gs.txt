@@ -73,15 +73,22 @@ function Purchases_create(ctx, p, req) {
 function Purchases_list(ctx, p) {
   var s = String(p.search || '').trim().toLowerCase(), names = {}, reg = statusMap_(), back = purchaseReturnTotals_(reg);
   readAll_('Vendors').forEach(function (v) { names[v.VendorID] = v.Name; });
-  return readAll_('Purchases').filter(function (r) {
+  var rows = readAll_('Purchases').filter(function (r) {
     if (reg[r.TxnID] !== 'POSTED') return false;
     if (p.from && String(r.Date) < p.from) return false; if (p.to && String(r.Date) > p.to) return false;
     if (p.vendorId && r.VendorID !== p.vendorId) return false;
     return !s || String(r.SupplierInvoiceNo).toLowerCase().indexOf(s) >= 0 || String(names[r.VendorID]).toLowerCase().indexOf(s) >= 0 || String(r.PurchaseID).toLowerCase().indexOf(s) >= 0;
-  }).slice(-Math.min(Number(p.limit) || 200, 500)).reverse().map(function (r) {
+  });
+  rows = sortRows_(rows.reverse(), p, {
+    date: function (r) { return String(r.Date); }, invoice: function (r) { return String(r.SupplierInvoiceNo || r.PurchaseID); },
+    vendor: function (r) { return String(names[r.VendorID]).toLowerCase(); }, total: function (r) { return Number(r.Total); }, due: function (r) { return Number(r.Due); } });
+  var paged = p.page ? pageOf_(rows, p) : null;
+  var out = (paged ? paged.rows : rows.slice(0, Math.min(Number(p.limit) || 200, 500))).map(function (r) {
     return { purchaseId: r.PurchaseID, txnId: r.TxnID, invoiceNo: String(r.SupplierInvoiceNo || r.PurchaseID), date: String(r.Date), dueDate: String(r.DueDate), vendorId: r.VendorID, vendorName: names[r.VendorID],
       docType: r.DocType, netTotal: Number(r.NetTotal), vatTotal: Number(r.VatTotal), total: Number(r.Total), paid: Number(r.Paid) - ((back[r.PurchaseID] || {}).credit || 0), returned: (back[r.PurchaseID] || {}).total || 0, due: Number(r.Due), payStatus: r.PayStatus };
   });
+  if (!paged) return out;
+  paged.rows = out; return paged;
 }
 function Purchases_get(ctx, p) {
   var row = findRow_('Purchases', 'PurchaseID', String(p.purchaseId)); if (!row) throw err_('NOT_FOUND', 'No such purchase.');
