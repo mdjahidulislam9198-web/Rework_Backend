@@ -120,7 +120,7 @@ function returnTotals_(m) {
   return out;
 }
 
-// p: {from?, to?, customerId?, search?, limit?}
+// p: {from?, to?, customerId?, search?, limit?} or {..., page, size?, sort?, dir?}
 function Sales_list(ctx, p) {
   var admin = ctx.user.Role === 'ADMIN', s = String(p.search || '').trim().toLowerCase(), names = {}, reg = statusMap_();
   readAll_('Customers').forEach(function (c) { names[c.CustomerID] = c.Name; });
@@ -131,13 +131,19 @@ function Sales_list(ctx, p) {
     if (p.customerId && r.CustomerID !== p.customerId) return false;
     return !s || String(r.InvoiceNo).toLowerCase().indexOf(s) >= 0 || String(names[r.CustomerID]).toLowerCase().indexOf(s) >= 0;
   });
-  return rows.slice(-Math.min(Number(p.limit) || 200, 500)).reverse().map(function (r) {
+  rows = sortRows_(rows.reverse(), p, {
+    date: function (r) { return String(r.Date); }, invoice: function (r) { return String(r.InvoiceNo); },
+    customer: function (r) { return String(names[r.CustomerID]).toLowerCase(); }, total: function (r) { return Number(r.Total); }, due: function (r) { return Number(r.Due); } });
+  var paged = p.page ? pageOf_(rows, p) : null;
+  var out = (paged ? paged.rows : rows.slice(0, Math.min(Number(p.limit) || 200, 500))).map(function (r) {
     var o = { saleId: r.SaleID, txnId: r.TxnID, invoiceNo: r.InvoiceNo, date: String(r.Date), dueDate: String(r.DueDate), customerId: r.CustomerID, customerName: names[r.CustomerID], docType: r.DocType,
       netTotal: Number(r.NetTotal), vatTotal: Number(r.VatTotal), discount: Number(r.Discount), total: Number(r.Total), paid: Number(r.Paid), due: Number(r.Due), payStatus: r.PayStatus };
     var x = back[r.SaleID]; o.returned = x ? x.total : 0; if (x) o.paid -= x.credit;   // "paid" means money, not return credit
     if (admin) o.cogsTotal = Number(r.COGSTotal);
     return o;
   });
+  if (!paged) return out;
+  paged.rows = out; return paged;
 }
 function Sales_get(ctx, p) {
   var admin = ctx.user.Role === 'ADMIN', row = findRow_('Sales', 'SaleID', String(p.saleId)); if (!row) throw err_('NOT_FOUND', 'No such sale.');
