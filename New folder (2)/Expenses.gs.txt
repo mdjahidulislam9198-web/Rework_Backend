@@ -53,5 +53,8 @@ function Expenses_list(ctx, p) {
     return { expenseId: e.ExpenseID, txnId: e.TxnID, journalId: e.JournalID, date: dateStr_(e.Date), categoryId: e.CategoryID, category: names[e.CategoryID] || e.CategoryID,
       description: e.Description, amount: Number(e.Amount), method: e.Method, reference: String(e.Reference), status: m[e.TxnID], createdBy: e.CreatedBy, createdAt: e.CreatedAt };
   }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : a.expenseId < b.expenseId ? 1 : -1; });
-  return { rows: rows.slice(0, 500), count: rows.length, total: total };
+  rows = sortRows_(rows, p, { date: function (e) { return e.date; }, category: function (e) { return String(e.category).toLowerCase(); }, amount: function (e) { return e.amount; } });
+  if (!p.page) return { rows: rows.slice(0, 500), count: rows.length, total: total };
+  var paged = pageOf_(rows, p);
+  return { rows: paged.rows, count: rows.length, total: total, page: paged.page, pages: paged.pages };
 }
