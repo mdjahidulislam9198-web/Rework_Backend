@@ -90,10 +90,16 @@ function Purchases_get(ctx, p) {
   var items = readRowsAt_('PurchaseItems', findAllRows_('PurchaseItems', 'PurchaseID', h.PurchaseID)).map(function (i) {
     return { productId: i.ProductID, name: pn[i.ProductID] || i.ProductID, qty: Number(i.Qty), unitCost: Number(i.UnitCost), rateBps: Number(i.RateBps), lineNet: Number(i.LineNet), lineVat: Number(i.LineVat), lineTotal: Number(i.LineTotal) };
   });
-  var pays = readRowsAt_('PaymentAllocations', findAllRows_('PaymentAllocations', 'BillID', h.PurchaseID)).filter(function (a) { return a.BillType === 'PURCHASE' && a.SourceType !== 'RETURN' && isValid_(m, a.TxnID); }).map(function (a) {
-    var pr = findBy_('Payments', 'PaymentID', a.SourceID);
+  // A reversed payment leaves a negative row that cancels the original: net per payment and hide fully reversed ones.
+  var netBy = {}, firstBy = {};
+  readRowsAt_('PaymentAllocations', findAllRows_('PaymentAllocations', 'BillID', h.PurchaseID)).forEach(function (a) {
+    if (a.BillType !== 'PURCHASE' || a.SourceType === 'RETURN' || !isValid_(m, a.TxnID)) return;
+    netBy[a.SourceID] = (netBy[a.SourceID] || 0) + Number(a.Amount); if (!firstBy[a.SourceID]) firstBy[a.SourceID] = a;
+  });
+  var pays = Object.keys(netBy).filter(function (k) { return netBy[k] > 0; }).map(function (k) {
+    var pr = findBy_('Payments', 'PaymentID', k);
     var lines = pr ? readRowsAt_('PaymentLines', findAllRows_('PaymentLines', 'PaymentID', pr.PaymentID)).map(function (l) { return { method: l.Method, amount: Number(l.Amount), reference: l.Reference }; }) : [];
-    return { paymentId: a.SourceID, date: String(a.Date), amount: Number(a.Amount), lines: lines };
+    return { paymentId: k, date: String(firstBy[k].Date), amount: netBy[k], lines: lines };
   });
   var x = purchaseReturnTotals_(m)[h.PurchaseID] || { total: 0, credit: 0 };
   return { purchase: { returned: x.total, purchaseId: h.PurchaseID, docType: h.DocType, txnId: h.TxnID, status: h.Status, invoiceNo: String(h.SupplierInvoiceNo || h.PurchaseID), date: String(h.Date), dueDate: String(h.DueDate),
