@@ -20,6 +20,20 @@ function unitText_(v) {
   if (!/^[A-Za-z][A-Za-z .\/-]*$/.test(s)) throw err_('BAD_INPUT', 'Unit must be a word such as pcs, m, kg or box (no numbers). Stock quantity is not entered here.');
   return s;
 }
+// Sorting and paging for lists. rows arrive newest first; ties keep that order. Without p.page the caller keeps its old reply.
+function sortRows_(rows, p, keys) {
+  var get = keys.hasOwnProperty(p.sort) ? keys[p.sort] : null;
+  if (!get) return rows;
+  var dir = p.dir === 'asc' ? 1 : -1;
+  return rows.map(function (r, i) { return { r: r, i: i, k: get(r) }; })
+    .sort(function (a, b) { return a.k < b.k ? -dir : a.k > b.k ? dir : a.i - b.i; })
+    .map(function (x) { return x.r; });
+}
+function pageOf_(rows, p) {
+  var size = Math.min(Math.max(Math.floor(Number(p.size)) || 50, 1), 500), pages = Math.max(Math.ceil(rows.length / size), 1);
+  var page = Math.min(Math.max(Math.floor(Number(p.page)) || 1, 1), pages);
+  return { rows: rows.slice((page - 1) * size, page * size), total: rows.length, page: page, pages: pages };
+}
 function wholeNumber_(v, label, allowZero) {
   if (typeof v !== 'number' || v % 1 !== 0 || v < 0 || (!allowZero && v === 0)) throw err_('BAD_INPUT', label + ' must be a whole number' + (allowZero ? '' : ' above zero') + '.');
   return v;
