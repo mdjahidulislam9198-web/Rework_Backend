@@ -156,7 +156,9 @@ function verifyInstall() {
     Tests: ['runPhase1SelfTest'], EngineTests: ['runEngineTests', 'txnsSince_', 'bookNote_', 'cleanTestDebris_'], InventoryTests: ['runInventoryTests'],
     SalesTests: ['runSalesTestsPart1', 'runSalesTestsPart2'], InvoiceTests: ['runInvoiceTests'], StatementTests: ['runStatementTests'], PurchaseTests: ['runPurchaseTests'],
     Accounting: ['Report_trialBalance', 'Report_profitLoss', 'Report_balanceSheet', 'Report_ledger', 'Report_journals', 'Accounts_create', 'Accounts_update'],
-    Expenses: ['Expenses_create', 'Expenses_list', 'ExpenseCategories_create'], AccountingTests: ['runAccountingTests']
+    Expenses: ['Expenses_create', 'Expenses_list', 'ExpenseCategories_create'], AccountingTests: ['runAccountingTests'],
+    Opening: ['Opening_status', 'Opening_preview', 'Opening_post'], Returns: ['Returns_returnable', 'Returns_create', 'partyReturns_'],
+    PurchaseReturns: ['PurchaseReturns_returnable', 'PurchaseReturns_create', 'purchaseReturnTotals_']
   };
   var lines = [], bad = 0;
   Object.keys(groups).forEach(function (g) {
@@ -167,7 +169,8 @@ function verifyInstall() {
     'listProducts', 'getProductHistory', 'createProduct', 'updateProduct', 'setProductActive', 'adjustStock', 'inventoryValuation', 'listCustomers', 'getCustomer', 'customerOpenBills', 'createCustomer',
     'updateCustomer', 'setCustomerActive', 'createSale', 'quoteSale', 'listPaymentMethods', 'listSales', 'getSale', 'receivePayment', 'reverseDocument', 'getInvoice', 'getStatement', 'getStatementPdf', 'receivablesAging',
     'listVendors', 'getVendor', 'createVendor', 'updateVendor', 'setVendorActive', 'payVendor', 'vendorPayables', 'getVendorStatement', 'getVendorStatementPdf', 'payablesAging', 'quotePurchase', 'createPurchase', 'listPurchases', 'getPurchase',
-    'trialBalance', 'profitLoss', 'balanceSheet', 'generalLedger', 'listJournals', 'listAccounts', 'createAccount', 'updateAccount', 'listExpenseCategories', 'createExpenseCategory', 'createExpense', 'listExpenses'];
+    'trialBalance', 'profitLoss', 'balanceSheet', 'generalLedger', 'listJournals', 'listAccounts', 'createAccount', 'updateAccount', 'listExpenseCategories', 'createExpenseCategory', 'createExpense', 'listExpenses',
+    'openingStatus', 'previewOpening', 'postOpening', 'returnableSale', 'createSalesReturn', 'getCreditNote', 'returnablePurchase', 'createPurchaseReturn', 'salesDashboardAnalytics'];
   try {
     var have = actions_(), missing = wanted.filter(function (a) { return !Object.prototype.hasOwnProperty.call(have, a); });
     if (missing.length) { bad++; lines.push('✗ Code: API actions missing: ' + missing.join(', ') + '  → paste the latest Code file'); } else lines.push('✓ Code: all ' + wanted.length + ' API actions registered');
