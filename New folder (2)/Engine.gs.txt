@@ -39,6 +39,11 @@ function setStatusByTxn_(txnId, status) {
   });
 }
 
+// Countable units take whole numbers only. Keep in step with src/lib/units.ts in the frontend.
+var WHOLE_UNITS_ = ['pcs', 'set', 'pair'];
+function isFraction_(unit, qty) { return WHOLE_UNITS_.indexOf(String(unit).toLowerCase()) >= 0 && qty % 1000 !== 0; }
+function wholeError_(name, unit) { return err_('BAD_QTY', name + ' is counted in ' + unit + ': enter a whole number.'); }
+
 // ═══ SECTION: In-memory stock state (weighted-average cost) ═══
 // Builders call stockIn / stockOut; nothing touches the sheet until the engine commits.
 function newState_() {
@@ -49,8 +54,9 @@ function newState_() {
       var row = findRow_('Products', 'ProductID', id);
       if (!row) throw err_('NO_PRODUCT', 'Unknown product ' + id);
       var p = readRow_('Products', row);
-      if (!isTrue_(p.IsActive)) throw err_('INACTIVE_PRODUCT', p.Name + ' is inactive.');
-      P[id] = { id: id, row: row, name: p.Name, sku: p.SKU, qty: Number(p.QtyOnHand) || 0, value: Number(p.InventoryValue) || 0, lastCost: Number(p.LastPurchasePrice) || 0,
+      // Returns and reversals may bring stock back to a disabled product; applyCache_ then enables it again.
+      if (!isTrue_(p.IsActive) && !st.allowInactive) throw err_('INACTIVE_PRODUCT', p.Name + ' is inactive.');
+      P[id] = { id: id, row: row, name: p.Name, sku: p.SKU, unit: p.Unit, inactive: !isTrue_(p.IsActive), qty: Number(p.QtyOnHand) || 0, value: Number(p.InventoryValue) || 0, lastCost: Number(p.LastPurchasePrice) || 0,
         selling: Number(p.SellingPrice) || 0, taxCatId: p.TaxCatID, priceMode: p.PriceMode };
     }
     return P[id];
@@ -62,6 +68,8 @@ function newState_() {
   st.stockIn = function (id, qty, totalCost, type, ref) {
     checkQty_(qty); checkMoney_(totalCost);
     var p = st.product(id), unit = mulDiv_(totalCost, 1000, qty);
+    // A stock adjustment may remove an old fraction, as long as the result is whole.
+    if ((type === 'PURCHASE' || type === 'OPENING' || type === 'ADJUSTMENT') && isFraction_(p.unit, qty) && !(type === 'ADJUSTMENT' && !isFraction_(p.unit, p.qty + qty))) throw wholeError_(p.name, p.unit);
     p.qty += qty; p.value += totalCost; p.touched = true;
     if (type === 'PURCHASE' || type === 'OPENING') p.lastCost = unit;
     record(p, type, qty, totalCost, unit, ref);
@@ -71,6 +79,7 @@ function newState_() {
     checkQty_(qty);
     var p = st.product(id);
     if (qty > p.qty) throw err_('INSUFFICIENT_STOCK', 'Not enough stock for ' + p.name + ' (' + (p.qty / 1000) + ' available).');
+    if ((type === 'SALE' || type === 'ADJUSTMENT') && isFraction_(p.unit, qty) && !(type === 'ADJUSTMENT' && !isFraction_(p.unit, p.qty - qty))) throw wholeError_(p.name, p.unit);
     var cost = cogs_(p.value, p.qty, qty);
     p.qty -= qty; p.value -= cost; p.touched = true;
     record(p, type, -qty, -cost, mulDiv_(cost, 1000, qty), ref);
@@ -88,7 +97,9 @@ function newState_() {
 function applyCache_(st) {
   Object.keys(st.products).forEach(function (id) {
     var p = st.products[id]; if (!p.touched) return;
-    update_('Products', p.row, { QtyOnHand: p.qty, InventoryValue: p.value, LastPurchasePrice: p.lastCost });
+    var patch = { QtyOnHand: p.qty, InventoryValue: p.value, LastPurchasePrice: p.lastCost };
+    if (p.inactive && p.qty > 0) patch.IsActive = true;            // a product holding stock is never hidden
+    update_('Products', p.row, patch);
   });
 }
 
@@ -252,7 +263,7 @@ function rebuildProducts_(ids) {
       if (isValid_(m, mv.TxnID)) { q += Number(mv.QtyChange); v += Number(mv.ValueChange); }
     });
     var row = findRow_('Products', 'ProductID', pid);
-    if (row) update_('Products', row, { QtyOnHand: q, InventoryValue: v });
+    if (row) update_('Products', row, q > 0 ? { QtyOnHand: q, InventoryValue: v, IsActive: true } : { QtyOnHand: q, InventoryValue: v });
   });
 }
 
@@ -272,7 +283,7 @@ function reverseTxn_(o) {   // o = {txnId, reason, requestKey, user}
     if (reg.Status !== 'POSTED' || reg.Type === 'REVERSAL') throw err_('CANNOT_REVERSE', 'Only a posted, original transaction can be reversed.');
     if (o.check) o.check(reg);                                     // document-specific rules, checked under the lock
     DEFER_COUNTERS_ = true;
-    var st = newState_();
+    var st = newState_(); st.allowInactive = true;
     readRowsAt_('StockMovements', findAllRows_('StockMovements', 'TxnID', o.txnId)).forEach(function (m) {
       st.applyRaw(m.ProductID, -Number(m.QtyChange), -Number(m.ValueChange), 'REVERSAL', o.txnId);
     });
