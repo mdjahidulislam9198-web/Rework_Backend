@@ -37,7 +37,7 @@ function openingCheck_(p) {
     if (!pr || !isTrue_(pr.IsActive)) throw err_('NOT_FOUND', 'Unknown or disabled product.');
     once('p' + pr.ProductID, pr.Name);
     if (used[pr.ProductID]) throw err_('HAS_HISTORY', pr.Name + ' already has stock entries.');
-    checkQty_(x.qty); post('1200', money(x.value, pr.Name), true);
+    checkQty_(x.qty); if (isFraction_(pr.Unit, x.qty)) throw wholeError_(pr.Name, pr.Unit); post('1200', money(x.value, pr.Name), true);
   });
   function dues(list, kind) {
     var cust = kind === 'CUSTOMER', taken = {};
