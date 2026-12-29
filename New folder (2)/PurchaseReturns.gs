@@ -34,6 +34,8 @@ function PurchaseReturns_create(ctx, p, req) {
       if (!x || seen[it.productId]) throw err_('BAD_INPUT', 'Item is not on this bill, or is listed twice.'); seen[it.productId] = 1;
       checkQty_(it.qty);
       if (it.qty > x.bought - x.returned) throw err_('BAD_QTY', 'Only ' + qtyText_(x.bought - x.returned) + ' of this item can be returned.');
+      var pr = findBy_('Products', 'ProductID', it.productId) || {};
+      if (isFraction_(pr.Unit, it.qty) && it.qty !== x.bought - x.returned) throw wholeError_(pr.Name, pr.Unit);
       function share(total) { return mulDiv_(total, x.returned + it.qty, x.bought) - mulDiv_(total, x.returned, x.bought); }
       var lineNet = share(x.net), lineVat = share(x.vat);
       cost += st.stockOut(it.productId, it.qty, 'PURCHASE_RETURN', id); net += lineNet; vat += lineVat;
@@ -52,9 +54,9 @@ function PurchaseReturns_create(ctx, p, req) {
 }
 
 // ═══ SECTION: Reading returns for the purchase screens ═══
-function purchaseReturnTotals_(m) {
+function purchaseReturnTotals_(m, to) {
   var out = {}, own = {};
-  readAll_('Returns').forEach(function (r) { if (r.Type === 'PURCHASE' && m[r.TxnID] === 'POSTED') { own[r.ReturnID] = r; var x = out[r.LinkedBillID] = out[r.LinkedBillID] || { total: 0, credit: 0 }; x.total += Number(r.Total); } });
+  readAll_('Returns').forEach(function (r) { if (r.Type === 'PURCHASE' && m[r.TxnID] === 'POSTED' && (!to || String(r.Date) <= to)) { own[r.ReturnID] = r; var x = out[r.LinkedBillID] = out[r.LinkedBillID] || { total: 0, credit: 0 }; x.total += Number(r.Total); } });
   readAll_('PaymentAllocations').forEach(function (a) { var r = own[a.SourceID]; if (a.SourceType === 'RETURN' && r && a.TxnID === r.TxnID) out[r.LinkedBillID].credit += Number(a.Amount); });
   return out;
 }
