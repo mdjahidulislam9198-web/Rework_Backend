@@ -28,12 +28,15 @@ function Returns_create(ctx, p, req) {
   var reason = cleanText_(p.reason, 5, 200, 'Reason'), saleable = p.saleable === true, items = p.items, seen = {};
   if (!Array.isArray(items) || !items.length || items.length > 100) throw err_('BAD_INPUT', 'Choose the items being returned.');
   return postTxn_({ type: 'SALE_RETURN', requestKey: req.requestKey, user: ctx.user.Username, build: function (st) {
+    st.allowInactive = true;
     var r = returnable_(p.saleId), sale = r.sale, id = nextId_('RET'), date = todayDhaka_(), net = 0, vat = 0, cost = 0, rows = [];
     items.forEach(function (it, n) {
       var x = r.items[it.productId];
       if (!x || seen[it.productId]) throw err_('BAD_INPUT', 'Item is not on this invoice, or is listed twice.'); seen[it.productId] = 1;
       checkQty_(it.qty);
       if (it.qty > x.sold - x.returned) throw err_('BAD_QTY', 'Only ' + qtyText_(x.sold - x.returned) + ' of ' + x.name + ' can be returned.');
+      var unit = (findBy_('Products', 'ProductID', it.productId) || {}).Unit;
+      if (isFraction_(unit, it.qty) && it.qty !== x.sold - x.returned) throw wholeError_(x.name, unit);   // an old fraction can still be returned in full
       // Difference of running shares, so returning everything gives back exactly what was charged.
       function share(total) { return mulDiv_(total, x.returned + it.qty, x.sold) - mulDiv_(total, x.returned, x.sold); }
       var lineNet = share(x.net), lineVat = share(x.vat), lineCost = share(x.cogs);
