@@ -191,6 +191,7 @@ function Doc_reverse(ctx, p, req) {
       if (readRowsAt_('Returns', findAllRows_('Returns', 'LinkedBillID', sid)).some(function (r) { return sm[r.TxnID] === 'POSTED'; }))
         throw err_('CANNOT_REVERSE', 'Goods were returned against this invoice. Reverse the return first.');
     }
+    if (reg.Type === 'CUSTOMER_RECEIPT' || reg.Type === 'VENDOR_PAYMENT') checkNotRefunded_(reg.TxnID);
     if (reg.Type !== 'SALE' && !buy) return;
     var bill = buy ? findBy_('Purchases', 'TxnID', reg.TxnID) : findBy_('Sales', 'TxnID', reg.TxnID), billId = buy ? bill.PurchaseID : bill.SaleID, m = statusMap_(), other = 0;
     readRowsAt_('PaymentAllocations', findAllRows_('PaymentAllocations', 'BillID', billId)).forEach(function (a) { if (a.TxnID !== reg.TxnID && isValid_(m, a.TxnID)) other += Number(a.Amount); });
@@ -198,6 +199,21 @@ function Doc_reverse(ctx, p, req) {
   } });
   if (wasOpening) openingSetDate_('');   // otherwise opening balances cannot be re-entered with an earlier date
   return result;
+}
+// If money on a bill was refunded through a return, the payments left after this reversal must still cover the refund.
+// Otherwise the bill would show a balance owed for goods that have already gone back.
+function checkNotRefunded_(txnId) {
+  var m = statusMap_();
+  billsOfTxn_(txnId).forEach(function (bill) {
+    var returned = 0, credit = 0, paidAfter = 0;
+    readRowsAt_('Returns', findAllRows_('Returns', 'LinkedBillID', bill.id)).forEach(function (r) { if (m[r.TxnID] === 'POSTED') returned += Number(r.Total); });
+    if (!returned) return;
+    readRowsAt_('PaymentAllocations', findAllRows_('PaymentAllocations', 'BillID', bill.id)).forEach(function (a) {
+      if (a.BillType !== bill.type || !isValid_(m, a.TxnID)) return;
+      if (a.SourceType === 'RETURN') credit += Number(a.Amount); else if (a.TxnID !== txnId) paidAfter += Number(a.Amount);
+    });
+    if (returned - credit > paidAfter) throw err_('CANNOT_REVERSE', 'Money from this payment was refunded on a return. Reverse the return first.');
+  });
 }
 
 
