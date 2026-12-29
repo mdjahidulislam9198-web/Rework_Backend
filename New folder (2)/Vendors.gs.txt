@@ -103,7 +103,7 @@ function Vendors_pay(ctx, p, req) {
 // Per vendor: total purchased, total paid, outstanding. Computed from purchase BILLS and the payments allocated to them.
 // p: {from?, to?, vendorId?}. Purchases dated in the range; payments counted up to the end date.
 function Vendors_payables(ctx, p) {
-  var from = p.from ? validDate_(p.from, 'From') : '', to = p.to ? validDate_(p.to, 'To') : '', reg = statusMap_(), alloc = {}, names = {}, per = {}, back = purchaseReturnTotals_(reg);
+  var from = p.from ? validDate_(p.from, 'From') : '', to = p.to ? validDate_(p.to, 'To') : '', reg = statusMap_(), alloc = {}, names = {}, per = {}, back = purchaseReturnTotals_(reg, to);
   readAll_('PaymentAllocations').forEach(function (a) { if (a.BillType === 'PURCHASE' && isValid_(reg, a.TxnID) && a.SourceType !== 'RETURN' && (!to || String(a.Date) <= to)) alloc[a.BillID] = (alloc[a.BillID] || 0) + Number(a.Amount); });
   readAll_('Vendors').forEach(function (v) { names[v.VendorID] = v.Name; });
   readAll_('Purchases').forEach(function (r) {
