@@ -9,6 +9,17 @@ var QUOTE_OPEN_ = ['draft', 'in_review', 'approved'];
 
 function can_(ctx, perm) { return ctx.can ? ctx.can(perm) : ctx.user.Role === 'ADMIN'; }   // ctx.can is set by the router (Access.gs)
 
+function quoteEvent_(ctx, id, status, note) {
+  append_('QuoteEvents', { QuoteID: id, Status: status, Note: note || '', By: ctx.user.Username, At: nowIso_() });
+}
+
+function saleQuotes_() {                              // SaleID → quote number
+  var out = {};
+  try { var c = quoteConversions_(); Object.keys(c).forEach(function (q) { out[c[q].SaleID] = q; }); }
+  catch (e) { if (e.code !== 'NO_SHEET') throw e; }
+  return out;
+}
+
 function ensureCounter_(name) {                       // counters are seeded only at first setup; lock required
   if (!load_('Counters').rows.some(function (r) { return String(r[0]) === name; })) append_('Counters', { Name: name, NextValue: 1 });
 }
@@ -72,12 +83,24 @@ function quoteView_(q, conv, cust) {
 function Quotes_list(ctx, p) {
   var conv = quoteConversions_(), custs = {};
   readAll_('Customers').forEach(function (c) { custs[c.CustomerID] = c; });
-  return readAll_('Quotes').map(function (q) { return quoteView_(q, conv[q.QuoteID], custs[q.CustomerID]); })
-    .filter(function (v) { return !p.status || v.status === p.status; }).reverse().slice(0, 500);
+  var stock = {}, items = {};
+  readAll_('Products').forEach(function (r) { stock[r.ProductID] = { qty: Number(r.QtyOnHand) || 0, min: Number(r.MinStock) || 0 }; });
+  readAll_('QuoteItems').forEach(function (i) { (items[i.ItemsRev] = items[i.ItemsRev] || []).push(i); });
+  return readAll_('Quotes').map(function (q) {
+    var v = quoteView_(q, conv[q.QuoteID], custs[q.CustomerID]);
+    v.stock = '';                                     // 'short' = cannot be sold now, 'low' = at or under the minimum
+    if (v.status !== 'settled' && v.status !== 'rejected') (items[q.ItemsRev] || []).forEach(function (i) {
+      var s = stock[i.ProductID] || { qty: 0, min: 0 };
+      if (Number(i.Qty) > s.qty) v.stock = 'short'; else if (!v.stock && s.min > 0 && s.qty <= s.min) v.stock = 'low';
+    });
+    return v;
+  }).filter(function (v) { return !p.status || v.status === p.status; }).reverse().slice(0, 2000);
 }
 
 function Quotes_get(ctx, p) {
   var q = quoteRow_(p.quoteId).q, view = quoteView_(q, quoteConversions_()[q.QuoteID], findBy_('Customers', 'CustomerID', q.CustomerID));
+  view.history = readRowsAt_('QuoteEvents', findAllRows_('QuoteEvents', 'QuoteID', q.QuoteID))
+    .map(function (e) { return { status: e.Status, note: String(e.Note || ''), by: e.By, at: String(e.At) }; });
   view.items = quoteItems_(q).map(function (i) {
     return { productId: i.ProductID, name: i.NameSnapshot, qty: Number(i.Qty), unitPrice: Number(i.UnitPrice), discount: Number(i.LineDiscount), lineGross: Number(i.LineGross) };
   });
@@ -96,6 +119,7 @@ function Quotes_create(ctx, p, req) {
     var id = nextId_('QUO'), now = nowIso_(), head = quoteWriteItems_(id, p, c);
     append_('Quotes', Object.assign({ QuoteID: id, Status: 'draft', QuoteDate: todayDhaka_(), Version: 1, RequestKey: key,
       ApprovedBy: '', ApprovedAt: '', CreatedBy: ctx.user.Username, CreatedAt: now, UpdatedBy: ctx.user.Username, UpdatedAt: now }, head));
+    quoteEvent_(ctx, id, 'draft', 'Created');
     audit_(ctx.user.Username, 'QUOTE_CREATED', 'Quote', id, 'total ' + head.Total);
     return Quotes_get(ctx, { quoteId: id });
   });
@@ -106,29 +130,37 @@ function Quotes_update(ctx, p) {
   return withLock_(function () {
     var r = quoteForWrite_(p), c = quoteCalc_(ctx, p), head = quoteWriteItems_(r.q.QuoteID, p, c);
     var status = r.q.Status === 'approved' && !can_(ctx, 'quotes.approve') ? 'in_review' : r.q.Status;
+    if (status === 'rejected') status = 'draft';
     var patch = Object.assign({ Status: status, Version: Number(r.q.Version) + 1, UpdatedBy: ctx.user.Username, UpdatedAt: nowIso_() }, head);
     if (status === 'approved') { patch.ApprovedBy = ctx.user.Username; patch.ApprovedAt = nowIso_(); }
     else { patch.ApprovedBy = ''; patch.ApprovedAt = ''; }
     var before = r.q.Status + ' ' + r.q.Total;
     update_('Quotes', r.row, patch);                   // one write: the new item revision becomes current
+    quoteEvent_(ctx, r.q.QuoteID, status, 'Edited');
     audit_(ctx.user.Username, 'QUOTE_UPDATED', 'Quote', r.q.QuoteID, before + ' → ' + status + ' ' + head.Total + ' (rev ' + head.ItemsRev + ')');
     return Quotes_get(ctx, { quoteId: r.q.QuoteID });
   });
 }
 
-function quoteMove_(ctx, r, status, extra) {
+function quoteMove_(ctx, r, status, extra, note) {
+  quoteEvent_(ctx, r.q.QuoteID, status, note);
   update_('Quotes', r.row, Object.assign({ Status: status, Version: Number(r.q.Version) + 1, UpdatedBy: ctx.user.Username, UpdatedAt: nowIso_() }, extra));
   audit_(ctx.user.Username, 'QUOTE_STATUS', 'Quote', r.q.QuoteID, r.q.Status + ' → ' + status);
   return Quotes_get(ctx, { quoteId: r.q.QuoteID });
 }
 
-// p: {quoteId, version, status:'draft'|'in_review'}
+// p: {quoteId, version, status:'draft'|'in_review'|'rejected', reason?}
+// Rejecting needs a reason. In review: approvers only. Approved: anyone (the customer said no).
 function Quotes_setStatus(ctx, p) {
-  if (p.status !== 'draft' && p.status !== 'in_review') throw err_('BAD_INPUT', 'Status must be draft or in_review.');
+  if (['draft', 'in_review', 'rejected'].indexOf(p.status) < 0) throw err_('BAD_INPUT', 'Unknown status.');
+  var reason = p.status === 'rejected' ? cleanText_(p.reason, 3, 300, 'Reason') : '';
   return withLock_(function () {
-    var r = quoteForWrite_(p);
-    if (QUOTE_OPEN_.indexOf(r.q.Status) < 0 || r.q.Status === p.status) throw err_('BAD_STATE', 'The quote is already ' + r.q.Status + '.');
-    return quoteMove_(ctx, r, p.status, { ApprovedBy: '', ApprovedAt: '' });
+    var r = quoteForWrite_(p), from = r.q.Status;
+    var ok = p.status === 'rejected' ? from === 'in_review' || from === 'approved'
+      : from === 'rejected' ? p.status === 'draft' : QUOTE_OPEN_.indexOf(from) >= 0 && from !== p.status;
+    if (!ok) throw err_('BAD_STATE', 'A ' + from + ' quote cannot be moved to ' + p.status + '.');
+    if (p.status === 'rejected' && from === 'in_review' && !can_(ctx, 'quotes.approve')) throw err_('FORBIDDEN', 'Only an approver can reject a quote in review.');
+    return quoteMove_(ctx, r, p.status, { ApprovedBy: '', ApprovedAt: '' }, reason);
   });
 }
 
@@ -158,6 +190,6 @@ function Quotes_convert(ctx, p, req) {
       ConvertedBy: ctx.user.Username, ConvertedAt: nowIso_() }];
     posted = true;
   });
-  if (posted) withLock_(function () { audit_(ctx.user.Username, 'QUOTE_CONVERTED', 'Quote', q.QuoteID, result.saleId + ' ' + result.invoiceNo); });
+  if (posted) withLock_(function () { quoteEvent_(ctx, q.QuoteID, 'settled', 'Sale ' + result.invoiceNo); audit_(ctx.user.Username, 'QUOTE_CONVERTED', 'Quote', q.QuoteID, result.saleId + ' ' + result.invoiceNo); });
   return result;
 }
