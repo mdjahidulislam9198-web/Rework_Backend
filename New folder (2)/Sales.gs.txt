@@ -124,12 +124,13 @@ function returnTotals_(m) {
 function Sales_list(ctx, p) {
   var admin = ctx.user.Role === 'ADMIN', s = String(p.search || '').trim().toLowerCase(), names = {}, reg = statusMap_();
   readAll_('Customers').forEach(function (c) { names[c.CustomerID] = c.Name; });
-  var back = returnTotals_(reg);
+  var back = returnTotals_(reg), quotes = saleQuotes_();
   var rows = readAll_('Sales').filter(function (r) {
     if (reg[r.TxnID] !== 'POSTED') return false;
     if (p.from && String(r.Date) < p.from) return false; if (p.to && String(r.Date) > p.to) return false;
     if (p.customerId && r.CustomerID !== p.customerId) return false;
-    return !s || String(r.InvoiceNo).toLowerCase().indexOf(s) >= 0 || String(names[r.CustomerID]).toLowerCase().indexOf(s) >= 0;
+    if (p.source === 'quote' && !quotes[r.SaleID]) return false; if (p.source === 'shop' && quotes[r.SaleID]) return false;
+    return !s || String(quotes[r.SaleID] || '').toLowerCase().indexOf(s) >= 0 || String(r.InvoiceNo).toLowerCase().indexOf(s) >= 0 || String(names[r.CustomerID]).toLowerCase().indexOf(s) >= 0;
   });
   rows = sortRows_(rows.reverse(), p, {
     date: function (r) { return String(r.Date); }, invoice: function (r) { return String(r.InvoiceNo); },
@@ -138,6 +139,7 @@ function Sales_list(ctx, p) {
   var out = (paged ? paged.rows : rows.slice(0, Math.min(Number(p.limit) || 200, 500))).map(function (r) {
     var o = { saleId: r.SaleID, txnId: r.TxnID, invoiceNo: r.InvoiceNo, date: String(r.Date), dueDate: String(r.DueDate), customerId: r.CustomerID, customerName: names[r.CustomerID], docType: r.DocType,
       netTotal: Number(r.NetTotal), vatTotal: Number(r.VatTotal), discount: Number(r.Discount), total: Number(r.Total), paid: Number(r.Paid), due: Number(r.Due), payStatus: r.PayStatus };
+    o.quoteId = quotes[r.SaleID] || '';
     var x = back[r.SaleID]; o.returned = x ? x.total : 0; if (x) o.paid -= x.credit;   // "paid" means money, not return credit
     if (admin) o.cogsTotal = Number(r.COGSTotal);
     return o;
@@ -177,6 +179,7 @@ function Sales_get(ctx, p) {
   });
   sale.returned = x.total; sale.paid -= x.credit;
   if (admin) { sale.returnedNet = x.net; sale.returnedCogs = returnedCost; }
+  sale.quoteId = saleQuotes_()[h.SaleID] || '';
   return { sale: sale, items: items, payments: pays, returns: returns };
 }
 
