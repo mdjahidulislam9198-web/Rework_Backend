@@ -1,0 +1,138 @@
+/**
+ * ═══ Access.gs: PERMISSIONS ═══
+ * ADMIN: holds every permission unless one is explicitly switched off.
+ * STAFF: keeps the everyday actions (roles: null) and additionally holds what an Admin switches on.
+ * A Staff user who ends up holding EVERY permission becomes ADMIN.
+ * actions  = router actions that REQUIRE the permission.
+ * elevates = everyday actions where the permission unlocks the Admin behaviour (costs, price override …).
+ * CUSTOMIZE: every new Admin-only action must be listed in exactly one "actions" list (a test checks this).
+ */
+var PERMISSIONS = [
+  { key: 'quotes.approve', label: 'Approve quotes', actions: ['approveQuote'] },
+  { key: 'sales.pricing', label: 'Change prices and discount beyond the staff limit', elevates: ['createSale', 'quoteSale', 'createQuote', 'updateQuote'] },
+  { key: 'sales.returns', label: 'Sales returns and credit notes', actions: ['returnableSale', 'createSalesReturn', 'getCreditNote'] },
+  { key: 'documents.reverse', label: 'Reverse posted documents', actions: ['reverseDocument'], elevates: ['getInvoice'] },
+  { key: 'costs.view', label: 'See costs and profit on products and sales', elevates: ['listProducts', 'getProductHistory', 'listSales', 'getSale'] },
+  { key: 'inventory.manage', label: 'Manage products and stock', actions: ['createProduct', 'updateProduct', 'setProductActive', 'adjustStock', 'inventoryValuation'], elevates: ['listProducts', 'getProductHistory'] },
+  { key: 'customers.manage', label: 'Enable and disable customers', actions: ['setCustomerActive'] },
+  { key: 'purchases.manage', label: 'Vendors, purchases and vendor payments', actions: ['listVendors', 'getVendor', 'createVendor', 'updateVendor', 'setVendorActive', 'payVendor', 'getVendorStatement', 'getVendorStatementPdf', 'quotePurchase', 'createPurchase', 'listPurchases', 'getPurchase', 'returnablePurchase', 'createPurchaseReturn'], elevates: ['listProducts'] },
+  { key: 'payables.view', label: 'Payables reports', actions: ['vendorPayables', 'payablesAging'] },
+  { key: 'receivables.view', label: 'Receivables aging', actions: ['receivablesAging'] },
+  { key: 'expenses.manage', label: 'Expenses', actions: ['listExpenseCategories', 'createExpenseCategory', 'createExpense', 'listExpenses'] },
+  { key: 'accounting.manage', label: 'Accounting reports and accounts', actions: ['trialBalance', 'profitLoss', 'balanceSheet', 'generalLedger', 'listJournals', 'listAccounts', 'createAccount', 'updateAccount'] },
+  { key: 'opening.manage', label: 'Opening balances', actions: ['openingStatus', 'previewOpening', 'postOpening'] },
+  { key: 'reports.dashboard', label: 'Dashboard sales analytics', actions: ['salesDashboardAnalytics'] },
+  { key: 'users.manage', label: 'Create, reset and disable users', actions: ['listUsers', 'createUser', 'resetSetupCode', 'setUserActive'] },
+  { key: 'settings.manage', label: 'Store settings and book checks', actions: ['updateSettings', 'runReconcile'] },
+  { key: 'access.manage', label: 'Manage permissions (Admins only)', actions: ['listAccess', 'setAccess'] }
+];
+function permKeys_() { return PERMISSIONS.map(function (x) { return x.key; }); }
+
+// Stored switches for one user: {key: true|false}. Cached 60 s, cleared on every change.
+function overrides_(userId) {
+  var c = cache_().get('P:' + userId); if (c) return JSON.parse(c);
+  var o = {};
+  try {
+    readRowsAt_('UserPermissions', findAllRows_('UserPermissions', 'UserID', userId)).forEach(function (r) { o[r.Permission] = isTrue_(r.Allowed); });
+  } catch (e) { if (e.code !== 'NO_SHEET') throw e; }   // before "Set up database" has been re-run
+  cache_().put('P:' + userId, JSON.stringify(o), 60);
+  return o;
+}
+function permsFor_(user) {
+  var o = overrides_(user.UserID);
+  return permKeys_().filter(function (k) { return user.Role === 'ADMIN' ? o[k] !== false : o[k] === true; });
+}
+function holdsAll_(perms, wanted) { return wanted.every(function (k) { return perms.indexOf(k) >= 0; }); }
+
+// Called by the router for every signed-in request. Sets ctx.can, ctx.realRole and the effective ctx.user.Role.
+function authorize_(ctx, name, def, payload) {
+  var held = null, real = ctx.user.Role;
+  ctx.realRole = real;
+  ctx.can = function (k) { held = held || permsFor_({ UserID: ctx.user.UserID, Role: real }); return held.indexOf(k) >= 0; };
+  function as(role) { ctx.user = Object.assign({}, ctx.user, { Role: role }); }
+  var gate = PERMISSIONS.filter(function (x) { return (x.actions || []).indexOf(name) >= 0; })[0];
+  var lifts = PERMISSIONS.filter(function (x) { return (x.elevates || []).indexOf(name) >= 0; });
+  if (gate) {
+    if (!ctx.can(gate.key)) throw err_('FORBIDDEN', 'You do not have permission for this action.');
+    guardUserAdmin_(ctx, name, payload);
+    as('ADMIN');
+  } else if (def.roles && def.roles.indexOf(real) < 0) {
+    throw err_('FORBIDDEN', 'You do not have permission for this action.');
+  } else if (lifts.length) {
+    as(lifts.some(function (x) { return ctx.can(x.key); }) ? 'ADMIN' : 'STAFF');
+  }
+}
+
+// Stops "manage users" from being used to gain more access than the caller has.
+function guardUserAdmin_(ctx, name, p) {
+  if (name !== 'createUser' && name !== 'resetSetupCode' && name !== 'setUserActive') return;
+  var mine = permsFor_({ UserID: ctx.user.UserID, Role: ctx.realRole });
+  if (name === 'createUser') {
+    if (p.role === 'ADMIN' && !(ctx.realRole === 'ADMIN' && holdsAll_(mine, permKeys_()))) throw err_('FORBIDDEN', 'Only an Admin with every permission can create an Admin.');
+    return;
+  }
+  var target = findBy_('Users', 'UserID', p.userId); if (!target) return;         // the action reports NOT_FOUND
+  if (!holdsAll_(mine, permsFor_(target)) || (target.Role === 'ADMIN' && ctx.realRole !== 'ADMIN'))
+    throw err_('FORBIDDEN', 'That user has more access than you.');
+  if (name === 'setUserActive' && p.isActive !== true && target.Role === 'ADMIN') requireFullAdminLeft_(target.UserID, []);
+}
+
+// There must always be an active Admin holding everything. changedPerms = what userId would hold afterwards.
+function requireFullAdminLeft_(userId, changedPerms) {
+  var all = permKeys_();
+  var ok = readAll_('Users').some(function (u) {
+    if (u.Role !== 'ADMIN' || !isTrue_(u.IsActive)) return false;
+    return holdsAll_(u.UserID === userId ? changedPerms : permsFor_(u), all);
+  });
+  if (!ok) throw err_('LAST_ADMIN', 'At least one active Admin must keep every permission.');
+}
+
+function Access_list(ctx) {
+  if (ctx.realRole !== 'ADMIN') throw err_('FORBIDDEN', 'Only an Admin can manage permissions.');
+  return {
+    catalog: PERMISSIONS.map(function (x) { return { key: x.key, label: x.label }; }),
+    mine: permsFor_({ UserID: ctx.user.UserID, Role: ctx.realRole }),
+    me: ctx.user.UserID,
+    users: readAll_('Users').map(function (u) {
+      return { id: u.UserID, username: u.Username, fullName: u.FullName, role: u.Role, isActive: isTrue_(u.IsActive), permissions: permsFor_(u) };
+    })
+  };
+}
+
+// p: {userId, changes: {permissionKey: true|false}}. All changes are checked first: all or nothing.
+function Access_set(ctx, p) {
+  if (ctx.realRole !== 'ADMIN') throw err_('FORBIDDEN', 'Only an Admin can manage permissions.');
+  return withLock_(function () {
+    var target = findBy_('Users', 'UserID', p.userId); if (!target) throw err_('NOT_FOUND', 'No such user.');
+    if (target.UserID === ctx.user.UserID) throw err_('SELF_ACTION', 'You cannot change your own permissions.');
+    if (!isTrue_(target.IsActive)) throw err_('BAD_STATE', 'Enable this user first.');
+    cache_().remove('P:' + ctx.user.UserID); cache_().remove('P:' + target.UserID);   // decide on fresh data
+    var mine = permsFor_({ UserID: ctx.user.UserID, Role: ctx.realRole }), before = permsFor_(target), after = before.slice();
+    var changes = p.changes || {}, keys = Object.keys(changes);
+    if (mine.indexOf('access.manage') < 0) throw err_('FORBIDDEN', 'You cannot manage permissions.');
+    if (target.Role === 'ADMIN' && !holdsAll_(mine, before)) throw err_('FORBIDDEN', 'That Admin has more access than you.');
+    keys.forEach(function (k) {
+      if (permKeys_().indexOf(k) < 0 || typeof changes[k] !== 'boolean') throw err_('BAD_INPUT', 'Unknown permission or value: ' + k);
+      if (mine.indexOf(k) < 0) throw err_('FORBIDDEN', 'You can only change permissions you hold yourself: ' + k);
+      var i = after.indexOf(k);
+      if (changes[k] && i < 0) after.push(k); else if (!changes[k] && i >= 0) after.splice(i, 1);
+    });
+    var promote = target.Role === 'STAFF' && holdsAll_(after, permKeys_());
+    if (promote && !holdsAll_(mine, permKeys_())) throw err_('FORBIDDEN', 'This would make the user an Admin. Only an Admin with every permission can do that.');
+    if (target.Role === 'ADMIN') requireFullAdminLeft_(target.UserID, after);
+
+    var changed = keys.filter(function (k) { return (before.indexOf(k) >= 0) !== changes[k]; });
+    changed.forEach(function (k) {
+      var row = findAllRows_('UserPermissions', 'UserID', target.UserID).filter(function (r) { return readRow_('UserPermissions', r).Permission === k; })[0];
+      var data = { Allowed: changes[k], UpdatedBy: ctx.user.Username, UpdatedAt: nowIso_() };
+      if (row) update_('UserPermissions', row, data); else append_('UserPermissions', Object.assign({ UserID: target.UserID, Permission: k }, data));
+      audit_(ctx.user.Username, changes[k] ? 'PERMISSION_GRANTED' : 'PERMISSION_REVOKED', 'User', target.UserID, k);
+    });
+    if (promote) {
+      update_('Users', target._row, { Role: 'ADMIN' });
+      audit_(ctx.user.Username, 'USER_PROMOTED', 'User', target.UserID, 'STAFF → ADMIN: holds every permission');
+    }
+    cache_().remove('P:' + target.UserID); clearUserCache_(target.UserID);
+    return { userId: target.UserID, role: promote ? 'ADMIN' : target.Role, permissions: after, promoted: promote };
+  });
+}

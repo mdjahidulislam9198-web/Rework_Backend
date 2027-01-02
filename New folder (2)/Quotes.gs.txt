@@ -1,0 +1,163 @@
+/**
+ * ═══ Quotes.gs: SAVED QUOTES ═══
+ * draft → in_review → approved → settled (converted to a sale; locked for ever).
+ * A quote posts nothing and reserves no stock. "settled" is not typed into the quote: it is DERIVED from a
+ * QuoteConversions row written in the SAME transaction as the sale, so a crash can never leave one without the other.
+ * (Sales_quote in Sales.gs is the unrelated POS price preview.)
+ */
+var QUOTE_OPEN_ = ['draft', 'in_review', 'approved'];
+
+function can_(ctx, perm) { return ctx.can ? ctx.can(perm) : ctx.user.Role === 'ADMIN'; }   // ctx.can is set by the router (Access.gs)
+
+function ensureCounter_(name) {                       // counters are seeded only at first setup; lock required
+  if (!load_('Counters').rows.some(function (r) { return String(r[0]) === name; })) append_('Counters', { Name: name, NextValue: 1 });
+}
+
+function quoteConversions_() {                        // QuoteID → conversion row of a committed sale
+  var m = statusMap_(), out = {};
+  readAll_('QuoteConversions').forEach(function (c) { if (isValid_(m, c.TxnID)) out[c.QuoteID] = c; });
+  return out;
+}
+
+function quoteRow_(id) {
+  var row = findRow_('Quotes', 'QuoteID', String(id));
+  if (!row) throw err_('NOT_FOUND', 'No such quote.');
+  return { row: row, q: readRow_('Quotes', row) };
+}
+
+// The quote may be changed only if it is not settled and the caller has seen its latest version.
+function quoteForWrite_(p) {
+  var r = quoteRow_(p.quoteId);
+  if (quoteConversions_()[r.q.QuoteID]) throw err_('QUOTE_LOCKED', 'This quote was converted to a sale and can no longer be changed.');
+  if (Number(p.version) !== Number(r.q.Version)) throw err_('STALE', 'Someone else changed this quote. Reload it and try again.');
+  return r;
+}
+
+function quoteItems_(q) {
+  return readRowsAt_('QuoteItems', findAllRows_('QuoteItems', 'QuoteID', q.QuoteID))
+    .filter(function (i) { return i.ItemsRev === q.ItemsRev; });     // older revisions stay as history
+}
+
+// Validates and prices a quote with the SAME maths and permission rules as a sale, but without needing stock.
+function quoteCalc_(ctx, p) {
+  var st = newState_();
+  st.stockOut = function (id, qty) {
+    var pr = st.product(id);
+    if (isFraction_(pr.unit, qty)) throw wholeError_(pr.name, pr.unit);
+    return 0;
+  };
+  return saleCalc_(ctx, st, { customerId: p.customerId, items: p.items, invoiceDiscount: p.invoiceDiscount }, 'QUOTE');
+}
+
+// Appends a new item revision and returns the header fields that point at it.
+function quoteWriteItems_(quoteId, p, c) {
+  ensureCounter_('QRV');
+  var rev = nextId_('QRV');
+  appendMany_('QuoteItems', c.itemRows.map(function (r, i) {
+    return { QuoteItemID: rev + '-' + (i + 1), QuoteID: quoteId, ItemsRev: rev, ProductID: r.ProductID, NameSnapshot: r.NameSnapshot,
+      Qty: r.Qty, UnitPrice: r.UnitPrice, LineDiscount: p.items[i].discount || 0, LineGross: r.LineGross };
+  }));
+  return { CustomerID: c.cid, InvoiceDiscount: p.invoiceDiscount || 0, NetTotal: c.T.netAfter, VatTotal: c.T.vat, Discount: c.T.disc,
+    Total: c.T.gross, ItemsRev: rev, Note: cleanText_(p.note, 0, 500, 'Note') };
+}
+
+function quoteView_(q, conv, cust) {
+  return { quoteId: q.QuoteID, status: conv ? 'settled' : q.Status, version: Number(q.Version), date: String(q.QuoteDate),
+    customerId: q.CustomerID, customerName: cust ? cust.Name : q.CustomerID, note: String(q.Note || ''),
+    invoiceDiscount: Number(q.InvoiceDiscount), netTotal: Number(q.NetTotal), vatTotal: Number(q.VatTotal), discount: Number(q.Discount),
+    total: Number(q.Total), createdBy: q.CreatedBy, approvedBy: q.ApprovedBy || '', saleId: conv ? conv.SaleID : '', invoiceNo: conv ? conv.InvoiceNo : '' };
+}
+
+// p: {status?}
+function Quotes_list(ctx, p) {
+  var conv = quoteConversions_(), custs = {};
+  readAll_('Customers').forEach(function (c) { custs[c.CustomerID] = c; });
+  return readAll_('Quotes').map(function (q) { return quoteView_(q, conv[q.QuoteID], custs[q.CustomerID]); })
+    .filter(function (v) { return !p.status || v.status === p.status; }).reverse().slice(0, 500);
+}
+
+function Quotes_get(ctx, p) {
+  var q = quoteRow_(p.quoteId).q, view = quoteView_(q, quoteConversions_()[q.QuoteID], findBy_('Customers', 'CustomerID', q.CustomerID));
+  view.items = quoteItems_(q).map(function (i) {
+    return { productId: i.ProductID, name: i.NameSnapshot, qty: Number(i.Qty), unitPrice: Number(i.UnitPrice), discount: Number(i.LineDiscount), lineGross: Number(i.LineGross) };
+  });
+  return view;
+}
+
+// p: {customerId?, items:[{productId, qty, unitPrice?, discount?}], invoiceDiscount?, note?}
+function Quotes_create(ctx, p, req) {
+  var key = String(req.requestKey || '');
+  if (!/^[A-Za-z0-9._-]{8,64}$/.test(key)) throw err_('BAD_INPUT', 'A requestKey of 8-64 safe characters is required.');
+  return withLock_(function () {
+    var done = findBy_('Quotes', 'RequestKey', key);
+    if (done) return Quotes_get(ctx, { quoteId: done.QuoteID });
+    var c = quoteCalc_(ctx, p);
+    ensureCounter_('QUO');
+    var id = nextId_('QUO'), now = nowIso_(), head = quoteWriteItems_(id, p, c);
+    append_('Quotes', Object.assign({ QuoteID: id, Status: 'draft', QuoteDate: todayDhaka_(), Version: 1, RequestKey: key,
+      ApprovedBy: '', ApprovedAt: '', CreatedBy: ctx.user.Username, CreatedAt: now, UpdatedBy: ctx.user.Username, UpdatedAt: now }, head));
+    audit_(ctx.user.Username, 'QUOTE_CREATED', 'Quote', id, 'total ' + head.Total);
+    return Quotes_get(ctx, { quoteId: id });
+  });
+}
+
+// p: create fields + {quoteId, version}. Editing an approved quote without approval rights sends it back to review.
+function Quotes_update(ctx, p) {
+  return withLock_(function () {
+    var r = quoteForWrite_(p), c = quoteCalc_(ctx, p), head = quoteWriteItems_(r.q.QuoteID, p, c);
+    var status = r.q.Status === 'approved' && !can_(ctx, 'quotes.approve') ? 'in_review' : r.q.Status;
+    var patch = Object.assign({ Status: status, Version: Number(r.q.Version) + 1, UpdatedBy: ctx.user.Username, UpdatedAt: nowIso_() }, head);
+    if (status === 'approved') { patch.ApprovedBy = ctx.user.Username; patch.ApprovedAt = nowIso_(); }
+    else { patch.ApprovedBy = ''; patch.ApprovedAt = ''; }
+    var before = r.q.Status + ' ' + r.q.Total;
+    update_('Quotes', r.row, patch);                   // one write: the new item revision becomes current
+    audit_(ctx.user.Username, 'QUOTE_UPDATED', 'Quote', r.q.QuoteID, before + ' → ' + status + ' ' + head.Total + ' (rev ' + head.ItemsRev + ')');
+    return Quotes_get(ctx, { quoteId: r.q.QuoteID });
+  });
+}
+
+function quoteMove_(ctx, r, status, extra) {
+  update_('Quotes', r.row, Object.assign({ Status: status, Version: Number(r.q.Version) + 1, UpdatedBy: ctx.user.Username, UpdatedAt: nowIso_() }, extra));
+  audit_(ctx.user.Username, 'QUOTE_STATUS', 'Quote', r.q.QuoteID, r.q.Status + ' → ' + status);
+  return Quotes_get(ctx, { quoteId: r.q.QuoteID });
+}
+
+// p: {quoteId, version, status:'draft'|'in_review'}
+function Quotes_setStatus(ctx, p) {
+  if (p.status !== 'draft' && p.status !== 'in_review') throw err_('BAD_INPUT', 'Status must be draft or in_review.');
+  return withLock_(function () {
+    var r = quoteForWrite_(p);
+    if (QUOTE_OPEN_.indexOf(r.q.Status) < 0 || r.q.Status === p.status) throw err_('BAD_STATE', 'The quote is already ' + r.q.Status + '.');
+    return quoteMove_(ctx, r, p.status, { ApprovedBy: '', ApprovedAt: '' });
+  });
+}
+
+function Quotes_approve(ctx, p) {
+  if (!can_(ctx, 'quotes.approve')) throw err_('FORBIDDEN', 'You cannot approve quotes.');
+  return withLock_(function () {
+    var r = quoteForWrite_(p);
+    if (r.q.Status !== 'in_review') throw err_('BAD_STATE', 'Only a quote in review can be approved.');
+    return quoteMove_(ctx, r, 'approved', { ApprovedBy: ctx.user.Username, ApprovedAt: nowIso_() });
+  });
+}
+
+// p: {quoteId, version, payments:[], dueDate?}. The sale keeps the APPROVED prices and discounts.
+function Quotes_convert(ctx, p, req) {
+  var q = quoteRow_(p.quoteId).q, posted = false;
+  var body = { customerId: q.CustomerID, invoiceDiscount: Number(q.InvoiceDiscount), payments: p.payments || [], dueDate: p.dueDate,
+    items: quoteItems_(q).map(function (i) { return { productId: i.ProductID, qty: Number(i.Qty), unitPrice: Number(i.UnitPrice), discount: Number(i.LineDiscount) }; }) };
+  // Prices and discounts were checked when written and then approved, so they are trusted here.
+  var trusted = { user: Object.assign({}, ctx.user, { Role: 'ADMIN' }) };
+  var result = Sales_create(trusted, body, req, function (plan) {        // runs under the lock, before anything is written
+    var now = quoteForWrite_(p).q;
+    if (now.Status !== 'approved') throw err_('BAD_STATE', 'Only an approved quote can be converted.');
+    if (Number(now.Version) !== Number(q.Version)) throw err_('STALE', 'The quote changed while converting. Try again.');
+    if (Number(plan.result.total) !== Number(now.Total))
+      throw err_('QUOTE_TOTAL_CHANGED', 'Tax settings changed since approval. Save the quote again and re-approve it.');
+    plan.rows.QuoteConversions = [{ QuoteID: q.QuoteID, SaleID: plan.result.saleId, InvoiceNo: plan.result.invoiceNo,
+      ConvertedBy: ctx.user.Username, ConvertedAt: nowIso_() }];
+    posted = true;
+  });
+  if (posted) withLock_(function () { audit_(ctx.user.Username, 'QUOTE_CONVERTED', 'Quote', q.QuoteID, result.saleId + ' ' + result.invoiceNo); });
+  return result;
+}

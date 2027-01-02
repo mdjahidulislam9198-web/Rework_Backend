@@ -1,0 +1,90 @@
+/** RUN: Store Setup → Run quote and access tests. TEST database only. */
+function runQuoteAccessTests() {
+  var ui = SpreadsheetApp.getUi();
+  if (props_().getProperty('MODE') !== 'TEST') { ui.alert('Refused: TEST database only.'); return; }
+  KEEP_CACHE_ = false; cleanTestDebris_();
+  var out = [], tag = String(Date.now()).slice(-6), n = 0;
+  function key() { return 'qa' + tag + '-' + (++n); }
+  function t(name, fn) { try { fn(); out.push('PASS  ' + name); } catch (e) { out.push('FAIL  ' + name + ' → ' + (e.code ? e.code + ': ' : '') + e.message); } }
+  function eq(a, b, w) { if (a !== b) throw new Error((w || 'value') + ': expected ' + b + ', got ' + a); }
+  function mkUser(name, role) {
+    var c = withLock_(function () { return createUser_(name, 'Test ' + name, role, 'qa'); });
+    dispatch_({ action: 'activateAccount', payload: { username: name, setupCode: c.setupCode, key: FK1, salt: SALT, iterations: MIN_ITERATIONS }, apiVersion: API_VERSION });
+    return { id: c.userId, token: dispatch_({ action: 'login', payload: { username: name, key: FK1 }, apiVersion: API_VERSION }).data.token };
+  }
+  var boss = mkUser('zt_qaa' + tag, 'ADMIN'), clerk = mkUser('zt_qas' + tag, 'STAFF');
+  function call(who, action, payload, k) { return dispatch_({ action: action, payload: payload || {}, token: who.token, requestKey: k || key(), apiVersion: API_VERSION }); }
+  function ok(r) { if (!r.ok) throw new Error(r.code + ': ' + r.message); return r.data; }
+  function code(r, c) { eq(r.ok ? 'OK' : r.code, c, 'result'); }
+  var prod = ok(call(boss, 'createProduct', { sku: 'qa' + tag, name: 'Quote item ' + tag, unit: 'pcs', sellingPrice: 10000 })).productId;
+  var q;
+
+  t('Q1 A draft can exceed stock and posts nothing', function () {
+    var before = lastRow_('TxnRegistry');
+    q = ok(call(clerk, 'createQuote', { items: [{ productId: prod, qty: 2000 }] }));
+    eq(q.status, 'draft'); eq(q.total, 20000, 'total'); eq(lastRow_('TxnRegistry'), before, 'registry');
+  });
+  t('Q2 Review and approval; staff cannot approve; stale version refused', function () {
+    code(call(boss, 'approveQuote', { quoteId: q.quoteId, version: q.version }), 'BAD_STATE');
+    var old = q.version;
+    q = ok(call(clerk, 'setQuoteStatus', { quoteId: q.quoteId, version: q.version, status: 'in_review' }));
+    code(call(clerk, 'approveQuote', { quoteId: q.quoteId, version: q.version }), 'FORBIDDEN');
+    code(call(boss, 'approveQuote', { quoteId: q.quoteId, version: old }), 'STALE');
+    q = ok(call(boss, 'approveQuote', { quoteId: q.quoteId, version: q.version })); eq(q.status, 'approved');
+  });
+  t('Q3 Staff editing an approved quote sends it back to review', function () {
+    q = ok(call(clerk, 'updateQuote', { quoteId: q.quoteId, version: q.version, items: [{ productId: prod, qty: 1000 }] }));
+    eq(q.status, 'in_review');
+    q = ok(call(boss, 'approveQuote', { quoteId: q.quoteId, version: q.version }));
+  });
+  t('Q4 Without stock the conversion is refused and the quote stays approved', function () {
+    code(call(clerk, 'convertQuote', { quoteId: q.quoteId, version: q.version, payments: [{ method: 'CASH', amount: 10000 }] }), 'INSUFFICIENT_STOCK');
+    eq(ok(call(boss, 'getQuote', { quoteId: q.quoteId })).status, 'approved');
+  });
+  t('Q5 Convert once: settled, locked, and a retry does not sell twice', function () {
+    ok(call(boss, 'adjustStock', { reasonCode: 'FOUND', reasonNote: 'Test stock', items: [{ productId: prod, qtyChange: 5000, unitCost: 5000 }] }));
+    var k = key(), body = { quoteId: q.quoteId, version: q.version, payments: [{ method: 'CASH', amount: 10000 }] };
+    var a = ok(call(clerk, 'convertQuote', body, k)), b = ok(call(clerk, 'convertQuote', body, k)); eq(b.saleId, a.saleId, 'same sale');
+    var v = ok(call(boss, 'getQuote', { quoteId: q.quoteId })); eq(v.status, 'settled'); eq(v.saleId, a.saleId, 'link');
+    code(call(boss, 'updateQuote', { quoteId: q.quoteId, version: v.version, items: [{ productId: prod, qty: 1000 }] }), 'QUOTE_LOCKED');
+    code(call(boss, 'setQuoteStatus', { quoteId: q.quoteId, version: v.version, status: 'draft' }), 'QUOTE_LOCKED');
+    code(call(clerk, 'convertQuote', body), 'QUOTE_LOCKED');
+  });
+
+  t('A1 Every Admin-only action belongs to exactly one permission', function () {
+    var all = actions_(), seen = {};
+    PERMISSIONS.forEach(function (x) { (x.actions || []).forEach(function (a) { seen[a] = (seen[a] || 0) + 1; }); });
+    Object.keys(all).forEach(function (a) { if (all[a].roles) eq(seen[a] || 0, 1, a); });
+  });
+  t('A2 A grant works at once and a revoke removes it', function () {
+    code(call(clerk, 'listVendors'), 'FORBIDDEN');
+    ok(call(boss, 'setAccess', { userId: clerk.id, changes: { 'purchases.manage': true } })); ok(call(clerk, 'listVendors'));
+    ok(call(boss, 'setAccess', { userId: clerk.id, changes: { 'purchases.manage': false } })); code(call(clerk, 'listVendors'), 'FORBIDDEN');
+  });
+  t('A3 No self-edit, staff cannot manage access, no escalation through user management', function () {
+    code(call(boss, 'setAccess', { userId: boss.id, changes: { 'quotes.approve': false } }), 'SELF_ACTION');
+    ok(call(boss, 'setAccess', { userId: clerk.id, changes: { 'users.manage': true } }));
+    code(call(clerk, 'setAccess', { userId: boss.id, changes: {} }), 'FORBIDDEN');
+    code(call(clerk, 'createUser', { username: 'zt_qax' + tag, fullName: 'Sneaky Admin', role: 'ADMIN' }), 'FORBIDDEN');
+    code(call(clerk, 'resetSetupCode', { userId: boss.id }), 'FORBIDDEN');
+  });
+  t('A4 A restricted admin can only change what they hold', function () {
+    var other = mkUser('zt_qab' + tag, 'ADMIN');
+    ok(call(boss, 'setAccess', { userId: other.id, changes: { 'accounting.manage': false } }));
+    code(call(other, 'trialBalance'), 'FORBIDDEN');
+    code(call(other, 'setAccess', { userId: clerk.id, changes: { 'accounting.manage': true } }), 'FORBIDDEN');
+  });
+  t('A5 Granting every permission promotes Staff to Admin, with an audit entry', function () {
+    var changes = {}; permKeys_().forEach(function (k) { changes[k] = true; });
+    var r = ok(call(boss, 'setAccess', { userId: clerk.id, changes: changes }));
+    eq(r.promoted, true, 'promoted'); eq(ok(call(clerk, 'me')).role, 'ADMIN', 'role');
+    eq(readAll_('AuditLog').some(function (a) { return a.Action === 'USER_PROMOTED' && a.EntityID === clerk.id; }), true, 'audit');
+  });
+
+  // Test admins must not stay usable.
+  withLock_(function () {
+    readAll_('Users').forEach(function (u) { if (String(u.Username).indexOf(tag) > 0) { update_('Users', u._row, { IsActive: false }); revokeUserSessions_(u.UserID, null); clearUserCache_(u.UserID); } });
+  });
+  var failed = out.filter(function (r) { return r.indexOf('FAIL') === 0; }).length;
+  ui.alert('Quote and access tests: ' + (out.length - failed) + ' passed, ' + failed + ' failed\n\n' + out.join('\n'));
+}
