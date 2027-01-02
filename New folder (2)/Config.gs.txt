@@ -18,6 +18,7 @@ var SCHEMA = { /*qa*/
   Quotes: 'QuoteID Status CustomerID QuoteDate Note InvoiceDiscount NetTotal VatTotal Discount Total ItemsRev Version RequestKey ApprovedBy ApprovedAt CreatedBy CreatedAt UpdatedBy UpdatedAt',
   QuoteItems: 'QuoteItemID QuoteID ItemsRev ProductID NameSnapshot Qty UnitPrice LineDiscount LineGross',
   QuoteConversions: 'QuoteID SaleID InvoiceNo ConvertedBy ConvertedAt TxnID',
+  QuoteEvents: 'QuoteID Status Note By At',
   UserPermissions: 'UserID Permission Allowed UpdatedBy UpdatedAt',
   Settings:   'Key Value',
   Users:      'UserID Username FullName Role Salt Iterations AuthHash HashVersion SetupCodeHash SetupCodeExpires IsActive FailedAttempts LockedUntil CreatedAt',
@@ -55,7 +56,7 @@ function cols_(name) { return SCHEMA[name].split(' '); }
 var TEXT_COLUMN_PATTERN = /(At|Until|Expires|Timestamp|Date|Seen|Hash|Salt|Phone|SKU|No|Reference|Code)$/;
 
 // Ledger-type sheets get a "warning on edit" shield against accidental typing.
-var PROTECTED_SHEETS = [ /*qa*/ 'Quotes','QuoteItems','QuoteConversions','UserPermissions','StockMovements','Sales','SaleItems','Purchases','PurchaseItems','Payments',
+var PROTECTED_SHEETS = [ /*qa*/ 'Quotes','QuoteItems','QuoteConversions','QuoteEvents','UserPermissions','StockMovements','Sales','SaleItems','Purchases','PurchaseItems','Payments',
   'PaymentLines','PaymentAllocations','StockAdjustments','StockAdjustmentItems','Expenses',
   'Journals','JournalLines','TxnRegistry','AuditLog','Sessions','Returns','ReturnItems'];
 
