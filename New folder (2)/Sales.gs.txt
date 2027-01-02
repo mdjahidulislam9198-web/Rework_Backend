@@ -84,9 +84,9 @@ function Sales_quote(ctx, p) {
 }
 
 // p: {date?, customerId?, dueDate?, items:[{productId, qty, unitPrice?, discount?}], invoiceDiscount?, payments:[{method, amount, reference}]}
-function Sales_create(ctx, p, req) {
+function Sales_create(ctx, p, req, extend) { /*qa*/
   if (!Array.isArray(p.items) || p.items.length < 1 || p.items.length > 100) throw err_('BAD_INPUT', 'Add 1 to 100 items.');
-  return postTxn_({ type: 'SALE', requestKey: req.requestKey, user: ctx.user.Username, build: function (st) {
+  return postTxn_({ type: 'SALE', /*qa*/ extend: extend, requestKey: req.requestKey, user: ctx.user.Username, build: function (st) {
     var saleId = nextId_('SAL'), c = saleCalc_(ctx, st, p, saleId), T = c.T, cid = c.cid, cust = c.cust, date = c.date, itemRows = c.itemRows;
     // 4. Payment (split allowed), credit rules
     var pay = normalizePayLines_(p.payments, methodMap_()), due = T.gross - pay.total;
