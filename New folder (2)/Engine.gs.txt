@@ -11,7 +11,7 @@
  *   • Nothing is ever deleted. Corrections are reversal transactions.
  * CUSTOMIZE: new transaction types only supply a build() function (see Tests for examples).
  */
-var PLAN_SHEETS = ['Sales','SaleItems','Purchases','PurchaseItems','Payments','PaymentLines','PaymentAllocations',
+var PLAN_SHEETS = [ /*qa*/ 'QuoteConversions','Sales','SaleItems','Purchases','PurchaseItems','Payments','PaymentLines','PaymentAllocations',
   'StockAdjustments','StockAdjustmentItems','Expenses','Returns','ReturnItems'];
 var STATUS_SHEETS = ['Sales','Purchases','Payments','StockAdjustments','Expenses','Journals','Returns'];
 
@@ -134,7 +134,7 @@ function postTxn_(o) {
     var done = findCommitted_(o.requestKey);
     if (done) return JSON.parse(done.ResultJSON);                  // retry of a finished transaction
     DEFER_COUNTERS_ = true;                                        // ID counters are written once, just before the rows
-    var st = newState_(), plan = o.build(st);                      // NO writes happen in build()
+    var st = newState_(), plan = o.build(st); /*qa*/ if (o.extend) o.extend(plan);                      // NO writes happen in build()
     checkDate_(plan.date);
     return writeTxn_(o, st, plan, normalizeLines_(plan.lines, accountMap_()));
   });
