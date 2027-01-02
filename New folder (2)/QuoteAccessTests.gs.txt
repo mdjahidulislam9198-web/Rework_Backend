@@ -51,6 +51,17 @@ function runQuoteAccessTests() {
     code(call(clerk, 'convertQuote', body), 'QUOTE_LOCKED');
   });
 
+  t('Q6 Reject with a reason, history kept, sales split by source', function () {
+    var x = ok(call(clerk, 'createQuote', { items: [{ productId: prod, qty: 1000 }] }));
+    x = ok(call(clerk, 'setQuoteStatus', { quoteId: x.quoteId, version: x.version, status: 'in_review' }));
+    code(call(clerk, 'setQuoteStatus', { quoteId: x.quoteId, version: x.version, status: 'rejected', reason: 'Too costly' }), 'FORBIDDEN');
+    x = ok(call(boss, 'setQuoteStatus', { quoteId: x.quoteId, version: x.version, status: 'rejected', reason: 'Too costly' }));
+    eq(x.status, 'rejected'); eq(x.history.length, 3, 'history'); eq(x.history[2].note, 'Too costly');
+    var sales = ok(call(boss, 'listSales', { source: 'quote', search: q.quoteId }));
+    eq(sales.length, 1, 'quote sales'); eq(sales[0].quoteId, q.quoteId);
+    eq(ok(call(boss, 'listSales', { source: 'shop', search: q.quoteId })).length, 0, 'shop sales');
+  });
+
   t('A1 Every Admin-only action belongs to exactly one permission', function () {
     var all = actions_(), seen = {};
     PERMISSIONS.forEach(function (x) { (x.actions || []).forEach(function (a) { seen[a] = (seen[a] || 0) + 1; }); });
