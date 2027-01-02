@@ -164,7 +164,7 @@ function Auth_logout(ctx) {
   return { loggedOut: true };
 }
 function Auth_me(ctx) {
-  return { id: ctx.user.UserID, username: ctx.user.Username, fullName: ctx.user.FullName, role: ctx.user.Role, expiresAt: ctx.expiresAt };
+  return { id: ctx.user.UserID, username: ctx.user.Username, fullName: ctx.user.FullName, role: ctx.user.Role, expiresAt: ctx.expiresAt, /*qa*/ permissions: permsFor_(ctx.user) };
 }
 // New salt on every change. All of the user's OTHER sessions are ended.
 function Auth_changePassword(ctx, p) {
