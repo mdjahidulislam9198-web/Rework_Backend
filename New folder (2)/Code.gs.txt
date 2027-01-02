@@ -65,7 +65,16 @@ function actions_() {
     setCustomerActive:  { roles: ['ADMIN'], fn: Customers_setActive },
 
     createSale:         { roles: null, fn: Sales_create },
-    quoteSale:          { roles: null, fn: Sales_quote },
+    quoteSale:          { roles: null, fn: Sales_quote }, /*qa*/
+    listQuotes:     { roles: null, fn: Quotes_list },
+    getQuote:       { roles: null, fn: Quotes_get },
+    createQuote:    { roles: null, fn: Quotes_create },
+    updateQuote:    { roles: null, fn: Quotes_update },
+    setQuoteStatus: { roles: null, fn: Quotes_setStatus },
+    approveQuote:   { roles: ['ADMIN'], fn: Quotes_approve },
+    convertQuote:   { roles: null, fn: Quotes_convert },
+    listAccess:     { roles: ['ADMIN'], fn: Access_list },
+    setAccess:      { roles: ['ADMIN'], fn: Access_set },
     listPaymentMethods:{ roles: null, fn: Payments_methods },
     listSales:          { roles: null, fn: Sales_list },
 
@@ -179,12 +188,7 @@ function dispatch_(req) {
     if (!def.pub) {
       ctx = requireSession_(req.token);
 
-      if (def.roles && def.roles.indexOf(ctx.user.Role) < 0) {
-        throw err_(
-          'FORBIDDEN',
-          'You do not have permission for this action.'
-        );
-      }
+      /*qa*/ authorize_(ctx, name, def, req.payload || {});
     }
 
     return {
